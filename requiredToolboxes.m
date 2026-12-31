@@ -2,13 +2,14 @@
 % List MATLAB products/toolboxes required by all .m files in a folder and
 % its sub-folders, excluding files listed in ignoreFiles and folders listed
 % in ignoreFolders, and report per-file usage.
-% All output written to requirements.txt (no console output).
+% The report is written to requirements.txt in the scanned folder.
 
 clc; close all; clear;
 
 %% User settings
 
-folderPath = 'D:\OneDrive\Education Materials\Team Work\Team SyntheticCRACK\Codebase\2022-01-22 - A graph-based (non-force)';
+% Folder to scan, with its sub-folders (pwd is the current folder).
+folderPath = pwd;
 
 ignoreFiles = {
     'scrachPaper.m'
@@ -22,13 +23,15 @@ ignoreFiles = {
 ignoreFolders = {
     '.git'
     'Archive'
-    'assets'
-    'MAT Files'
-    'MATLAB - Crackmasks'
-    'Others'
-    'Python - DL Image Segmentor'
-    'Results'
 };
+
+% Resolve to a full path, so that the ignore lists also work when folderPath
+% is relative.
+folderInfo = dir(folderPath);
+if isempty(folderInfo) || ~folderInfo(1).isdir
+    error('Folder not found: %s', folderPath);
+end
+folderPath = folderInfo(1).folder;
 
 outputFile = fullfile(folderPath, 'requirements.txt');
 fid = fopen(outputFile, 'w');
@@ -68,7 +71,16 @@ toolboxMap = containers.Map('KeyType','char','ValueType','any');
 
 perFileToolboxes = struct( ...
     'fileName',   {}, ...
-    'toolboxes',  {} );
+    'toolboxes',  {}, ...
+    'errorText',  {} );
+
+% Calls to the project's own functions are followed only if those functions
+% are on the path. Add the project's folders, except ignored ones, for the
+% analysis only.
+projectFolders = strsplit(genpath(folderPath), pathsep);
+keepFolder = ~cellfun(@(p) isempty(p) || ...
+    isInIgnoredFolder(p, rootNorm, ignoreNorm), projectFolders);
+oldPath = addpath(strjoin(projectFolders(keepFolder), pathsep));
 
 for f = 1:numel(filesArray)
 
@@ -76,25 +88,29 @@ for f = 1:numel(filesArray)
     [~, fileNameOnly, fileExt] = fileparts(thisFileFull);
     fileLabel = [fileNameOnly fileExt];
 
+    errorText = '';
     try
         [~, pListFile] = matlab.codetools.requiredFilesAndProducts({thisFileFull});
-    catch
+    catch err
         pListFile = [];
+        % Keep the message on one line, without links or the folder path
+        errorText = regexprep(err.message, '</?a[^>]*>', '');
+        errorText = strrep(errorText, [fileparts(thisFileFull) filesep], '');
+        errorText = strtrim(regexprep(errorText, '\s+', ' '));
     end
 
     perFileToolboxes(f).fileName  = fileLabel;
     perFileToolboxes(f).toolboxes = pListFile;
+    perFileToolboxes(f).errorText = errorText;
 
     for i = 1:numel(pListFile)
         productName    = pListFile(i).Name;
         productVersion = pListFile(i).Version;
-        productNumber  = pListFile(i).ProductNumber;
 
         if ~isKey(toolboxMap, productName)
-            info.Name          = productName;
-            info.Version       = productVersion;
-            info.ProductNumber = productNumber;
-            info.Files         = {fileLabel};
+            info.Name    = productName;
+            info.Version = productVersion;
+            info.Files   = {fileLabel};
             toolboxMap(productName) = info;
         else
             info = toolboxMap(productName);
@@ -106,6 +122,9 @@ for f = 1:numel(filesArray)
     end
 end
 
+path(oldPath);
+numFailed = sum(~cellfun(@isempty, {perFileToolboxes.errorText}));
+
 %% Global toolbox list
 
 toolboxNames = keys(toolboxMap);
@@ -115,14 +134,18 @@ toolboxNames = toolboxNames(sortIdx);
 fprintf(fid, 'Overall/global required MATLAB products/toolboxes:\n');
 
 if isempty(toolboxNames)
-    fprintf(fid, '  (Base MATLAB only.)\n');
+    fprintf(fid, '  (None identified.)\n');
 else
     for k = 1:numel(toolboxNames)
         info = toolboxMap(toolboxNames{k});
         fprintf(fid, '  %2d) %s\n', k, info.Name);
-        fprintf(fid, '      Version       : %s\n', info.Version);
-        fprintf(fid, '      ProductNumber : %s\n', info.ProductNumber);
+        fprintf(fid, '      Version : %s\n', info.Version);
     end
+end
+
+if numFailed > 0
+    fprintf(fid, ['\n  Warning: %d file(s) could not be analyzed, so this list may be\n' ...
+        '  incomplete. See the per-file list for the reasons.\n'], numFailed);
 end
 
 %% Toolbox usage summary
@@ -150,13 +173,14 @@ for f = 1:numel(perFileToolboxes)
 
     fprintf(fid, '\n  %s\n', fileLabel);
 
-    if isempty(pListFile)
+    if ~isempty(perFileToolboxes(f).errorText)
+        fprintf(fid, '    (Analysis failed: %s)\n', perFileToolboxes(f).errorText);
+    elseif isempty(pListFile)
         fprintf(fid, '    (Base MATLAB only)\n');
     else
         for i = 1:numel(pListFile)
             fprintf(fid, '    %2d) %s\n', i, pListFile(i).Name);
-            fprintf(fid, '        Version       : %s\n', pListFile(i).Version);
-            fprintf(fid, '        ProductNumber : %s\n', pListFile(i).ProductNumber);
+            fprintf(fid, '        Version : %s\n', pListFile(i).Version);
         end
     end
 end
@@ -173,6 +197,9 @@ fclose(fid);
 
 %% Final console output
 disp('Requirements file is created.');
+if numFailed > 0
+    fprintf('%d file(s) could not be analyzed. See the report for the reasons.\n', numFailed);
+end
 
 %% Local functions
 
